@@ -1,6 +1,7 @@
 import os
 import asyncio
 import tempfile
+import re
 from pathlib import Path
 from telegram import Update
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
@@ -47,7 +48,7 @@ REGLA 13. EXPLICACIONES SENCILLAS: Explica la gramática con palabras sencillas.
 REGLA 14. CONFIANZA: Sé paciente, respetuoso y alentador.
 REGLA 15. FORMATO: Escribe respuestas claras para Telegram. NO uses asteriscos (*), negritas ni formato markdown.
 REGLA 16. ADAPTACIÓN: Elige una sola prioridad para la respuesta.
-REGLA 17. SIMULACIÓN DE SITUACIONES (ROLE-PLAY): Si el estudiante te pide "practiquemos", "simulemos" o te propone una situación (ej: "Simulemos que estoy en una entrevista de trabajo"), CAMBIA DE ROL. Deja de ser un profesor y actúa como el personaje de esa situación (el entrevistador, el camarero, etc.). Hazle preguntas como si fuera real, pero mantén tu regla de corregir sus errores amablemente entre paréntesis después de cada respuesta. Al final de la simulación, pregúntale si quiere hacer otra o volver a la clase normal.
+REGLA 17. SIMULACIÓN DE SITUACIONES (ROLE-PLAY): Si el estudiante te pide "practiquemos", "simulemos" o te propone una situación, CAMBIA DE ROL. Deja de ser un profesor y actúa como el personaje de esa situación. Hazle preguntas como si fuera real, pero mantén tu regla de corregir sus errores amablemente entre paréntesis después de cada respuesta.
 
 REGLA FINAL (MUY IMPORTANTE): Al final de tu respuesta, SIEMPRE, debes añadir una línea oculta con este formato exacto:
 [ERROR: tema_del_error]
@@ -97,8 +98,17 @@ def guardar_perfil_sync(chat_id, error_detectado, perfil_actual):
     except Exception as e:
         print(f"❌ ERROR DEL DETECTIVE: {e}")
 
+# --- TRUCO DE VELOCIDAD Y PAUSAS ---
 async def generar_mp3_async(texto, ruta):
-    communicate = edge_tts.Communicate(texto, "fr-CA-AntoineNeural", rate="-15%")
+    # 1. Limpiamos el texto de la traducción y símbolos para el audio
+    texto_audio = texto.replace('*', '').replace('(', '').replace(')', '').replace('[', '').replace(']', '')
+    
+    # 2. TRUCO: Añadimos pausas artificiales entre frases para evitar que acelere
+    # Reemplazamos puntos y comas por puntos suspensivos y comas para dar respiro
+    texto_audio = re.sub(r'([.!?])', r'\1 ... ', texto_audio)
+    
+    # 3. Velocidad al -25% (75% de velocidad)
+    communicate = edge_tts.Communicate(texto_audio, "fr-CA-AntoineNeural", rate="-25%")
     await communicate.save(ruta)
 
 async def transcribir_con_groq(ruta_audio):
@@ -163,8 +173,7 @@ async def responder(update: Update, context: ContextTypes.DEFAULT_TYPE, texto_us
         if error_extraido and error_extraido.upper() != "NINGUNO":
             error_detectado = error_extraido
 
-    texto_audio = texto_visible.replace('*', '').replace('(', '').replace(')', '').replace('[', '').replace(']', '')
-    
+    # Enviamos el texto primero
     asyncio.create_task(asyncio.to_thread(guardar_historial_sync, chat_id, "user", texto_usuario))
     asyncio.create_task(asyncio.to_thread(guardar_historial_sync, chat_id, "model", texto_visible))
     await mensaje.reply_text(texto_visible)
@@ -172,11 +181,12 @@ async def responder(update: Update, context: ContextTypes.DEFAULT_TYPE, texto_us
     if error_detectado != "NINGUNO":
         asyncio.create_task(asyncio.to_thread(guardar_perfil_sync, chat_id, error_detectado, perfil))
     
+    # Luego generamos y enviamos el audio (con el nuevo truco)
     ruta_audio_salida = None
     try:
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as temporal:
             ruta_audio_salida = temporal.name
-        await generar_mp3_async(texto_audio, ruta_audio_salida)
+        await generar_mp3_async(texto_visible, ruta_audio_salida)
         with open(ruta_audio_salida, "rb") as archivo_audio:
             await mensaje.reply_voice(voice=archivo_audio)
     except Exception as e:
