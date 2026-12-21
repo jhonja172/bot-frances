@@ -9,6 +9,7 @@ from google import genai
 from supabase import create_client, Client
 import edge_tts
 from groq import Groq
+from aiohttp import web
 
 # --- CONFIGURACIÓN ---
 TELEGRAM_TOKEN = os.environ.get('TELEGRAM_TOKEN')
@@ -223,6 +224,10 @@ async def manejar_voz(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if ruta_entrada and os.path.exists(ruta_entrada):
             os.remove(ruta_entrada)
 
+# --- NUEVO: RUTA HEALTH CHECK PARA UPTIMEROBOT Y RENDER ---
+async def health_check(request):
+    return web.Response(text="OK", status=200)
+
 def main() -> None:
     port = int(os.environ.get("PORT", "10000"))
 
@@ -245,14 +250,29 @@ def main() -> None:
     application.add_handler(MessageHandler(filters.VOICE, manejar_voz))
 
     print(f"Iniciando bot en el puerto {port}...")
-    print("Configurando el webhook mediante run_webhook...")
+    print("Configurando el webhook y ruta /health...")
 
-    application.run_webhook(
-        listen="0.0.0.0",
-        port=port,
-        url_path=TELEGRAM_TOKEN,
-        webhook_url=webhook_url,
-    )
+    # Construimos la aplicación web de aiohttp para unir el webhook y el health check
+    app_web = web.Application()
+    app_web.router.add_get("/", health_check)
+    app_web.router.add_get("/health", health_check)
+    app_web.router.add_post(f"/{TELEGRAM_TOKEN}", application.webhook_handler)
+
+    # Inicializamos el bot y el webhook antes de arrancar el servidor
+    async def on_startup(app):
+        await application.initialize()
+        await application.start()
+        await application.bot.set_webhook(url=webhook_url)
+        print("✅ Webhook configurado correctamente.")
+
+    async def on_shutdown(app):
+        await application.stop()
+        await application.shutdown()
+
+    app_web.on_startup.append(on_startup)
+    app_web.on_shutdown.append(on_shutdown)
+
+    web.run_app(app_web, host="0.0.0.0", port=port)
 
 if __name__ == "__main__":
     main()
