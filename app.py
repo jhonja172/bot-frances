@@ -67,7 +67,7 @@ async def obtener_perfil(chat_id):
 
 async def obtener_historial(chat_id):
     try:
-        respuesta_db = supabase.table('historial_chat').select('role', 'contenido').eq('chat_id', chat_id).order('fecha', desc=True).limit(6).execute()
+        respuesta_db = supabase.table('historial_chat').select('role, contenido').eq('chat_id', chat_id).order('fecha', desc=True).limit(6).execute()
         if respuesta_db.data:
             historial = list(reversed(respuesta_db.data))
             texto_historial = "HISTORIAL DE LA CONVERSACIÓN RECIENTE:\n"
@@ -101,14 +101,8 @@ def guardar_perfil_sync(chat_id, error_detectado, perfil_actual):
 
 # --- TRUCO DE VELOCIDAD Y PAUSAS ---
 async def generar_mp3_async(texto, ruta):
-    # 1. Limpiamos el texto de la traducción y símbolos para el audio
     texto_audio = texto.replace('*', '').replace('(', '').replace(')', '').replace('[', '').replace(']', '')
-    
-    # 2. TRUCO: Añadimos pausas artificiales entre frases para evitar que acelere
-    # Reemplazamos puntos y comas por puntos suspensivos y comas para dar respiro
     texto_audio = re.sub(r'([.!?])', r'\1 ... ', texto_audio)
-    
-    # 3. Velocidad al -25% (75% de velocidad)
     communicate = edge_tts.Communicate(texto_audio, "fr-CA-AntoineNeural", rate="-25%")
     await communicate.save(ruta)
 
@@ -174,7 +168,6 @@ async def responder(update: Update, context: ContextTypes.DEFAULT_TYPE, texto_us
         if error_extraido and error_extraido.upper() != "NINGUNO":
             error_detectado = error_extraido
 
-    # Enviamos el texto primero
     asyncio.create_task(asyncio.to_thread(guardar_historial_sync, chat_id, "user", texto_usuario))
     asyncio.create_task(asyncio.to_thread(guardar_historial_sync, chat_id, "model", texto_visible))
     await mensaje.reply_text(texto_visible)
@@ -182,7 +175,6 @@ async def responder(update: Update, context: ContextTypes.DEFAULT_TYPE, texto_us
     if error_detectado != "NINGUNO":
         asyncio.create_task(asyncio.to_thread(guardar_perfil_sync, chat_id, error_detectado, perfil))
     
-    # Luego generamos y enviamos el audio (con el nuevo truco)
     ruta_audio_salida = None
     try:
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as temporal:
@@ -224,11 +216,20 @@ async def manejar_voz(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if ruta_entrada and os.path.exists(ruta_entrada):
             os.remove(ruta_entrada)
 
-# --- NUEVO: RUTA HEALTH CHECK PARA UPTIMEROBOT Y RENDER ---
+# --- RUTAS WEB CORREGIDAS ---
+application = None
+
 async def health_check(request):
     return web.Response(text="OK", status=200)
 
+async def telegram_webhook(request):
+    data = await request.json()
+    update = Update.de_json(data, application.bot)
+    await application.process_update(update)
+    return web.Response(text="OK", status=200)
+
 def main() -> None:
+    global application
     port = int(os.environ.get("PORT", "10000"))
 
     if not TELEGRAM_TOKEN:
@@ -252,13 +253,11 @@ def main() -> None:
     print(f"Iniciando bot en el puerto {port}...")
     print("Configurando el webhook y ruta /health...")
 
-    # Construimos la aplicación web de aiohttp para unir el webhook y el health check
     app_web = web.Application()
     app_web.router.add_get("/", health_check)
     app_web.router.add_get("/health", health_check)
-    app_web.router.add_post(f"/{TELEGRAM_TOKEN}", application.webhook_handler)
+    app_web.router.add_post(f"/{TELEGRAM_TOKEN}", telegram_webhook)
 
-    # Inicializamos el bot y el webhook antes de arrancar el servidor
     async def on_startup(app):
         await application.initialize()
         await application.start()
